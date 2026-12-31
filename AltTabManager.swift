@@ -332,13 +332,8 @@ class AltTabManager: NSObject {
             return
         }
         guard eventTap == nil else { return }
-        let mask = CGEventMask(
-            (1 << CGEventType.keyDown.rawValue) |
-            (1 << CGEventType.keyUp.rawValue) |
-            (1 << CGEventType.flagsChanged.rawValue) |
-            (1 << CGEventType.leftMouseDown.rawValue) |
-            (1 << CGEventType.mouseMoved.rawValue)
-        )
+        let eventTypes: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .mouseMoved]
+        let mask: CGEventMask = eventTypes.reduce(0) { $0 | (CGEventMask(1) << CGEventMask($1.rawValue)) }
         guard let tap = makeEventTap(at: .cghidEventTap, mask: mask) ?? makeEventTap(at: .cgSessionEventTap, mask: mask) else {
             print("Switchboard: CGEvent tap failed — grant Accessibility")
             return
