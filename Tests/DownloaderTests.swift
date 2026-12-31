@@ -22,6 +22,7 @@ struct DownloaderTests {
     static func main() {
         sanitizerCases()
         cancelThenRestart()
+        httpErrorIsNotSaved()
         print(failures == 0 ? "all downloader checks passed" : "\(failures) downloader check(s) FAILED")
         exit(failures == 0 ? 0 : 1)
     }
@@ -91,5 +92,36 @@ struct DownloaderTests {
         check(second == ["success"], "late callbacks do not touch the new job")
         let leftovers = ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).filter { $0.contains("slow-\(tag)") }
         check(leftovers.isEmpty, "cancelled download leaves no file")
+    }
+
+    static func httpErrorIsNotSaved() {
+        guard let port = ProcessInfo.processInfo.environment["SB_TEST_PORT"] else {
+            check(false, "SB_TEST_PORT not set"); return
+        }
+        let tag = UUID().uuidString.prefix(8)
+        let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Switchboard")
+        defer {
+            for f in (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [] where f.contains(String(tag)) {
+                try? FileManager.default.removeItem(at: dir.appendingPathComponent(f))
+            }
+        }
+
+        var message: String?
+        var saved: URL?
+        var done = false
+        AudioDownloader.shared.startDownload(urlString: "http://127.0.0.1:\(port)/missing-\(tag).mp3") { r in
+            switch r {
+            case .failure(let m): message = m
+            case .success(let u): saved = u
+            case .cancelled: break
+            }
+            done = true
+        }
+        pump(timeout: 10) { done }
+        check(message?.contains("404") == true, "HTTP 404 reports a failure naming the status")
+        check(saved == nil, "HTTP 404 body is not delivered as a download")
+        let files = ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).filter { $0.contains(String(tag)) }
+        check(files.isEmpty, "HTTP 404 body is not saved to disk")
     }
 }

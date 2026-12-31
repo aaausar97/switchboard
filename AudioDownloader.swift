@@ -53,6 +53,10 @@ class AudioDownloader: NSObject {
     private var completionHandler: ((DownloadResult) -> Void)?
     private var downloadDestination: URL?
     private var directDownloadURL: URL?
+    private var directDownloadFailure: String?
+    // yt-dlp writes .part/.ytdl and intermediate files here, so a cancelled or failed
+    // job leaves nothing behind in the user's folder; the finished file is moved out.
+    private var ytDlpTempDir: URL?
 
     // Tail of yt-dlp output, kept for error reporting. Bounded so a long download can't grow it.
     private var ytDlpOutputBuffer = ""
@@ -100,11 +104,14 @@ class AudioDownloader: NSObject {
         let task = downloadTask
         let process = ytDlpProcess
         let handler = completionHandler
+        let tempDir = ytDlpTempDir
         // Detach first so late callbacks from the cancelled job no longer match current state.
         resetJobState()
         onProgress = nil
         task?.cancel()
         if let process, process.isRunning { process.terminate() }
+        // Also removed by the termination handler once yt-dlp exits; this covers quitting first.
+        if let tempDir { try? FileManager.default.removeItem(at: tempDir) }
         handler?(.cancelled)
     }
 
@@ -223,7 +230,11 @@ class AudioDownloader: NSObject {
 
         let df = DateFormatter(); df.dateFormat = "yyyy-MM-dd_HH-mm-ss"
         let timestamp = df.string(from: Date())
-        let outputTemplate = destination.appendingPathComponent("download_\(timestamp)_%(title)s.%(ext)s").path
+        let outputTemplate = "download_\(timestamp)_%(title)s.%(ext)s"
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("switchboard-ytdlp-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        ytDlpTempDir = tempDir
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: ytDlpPath)
@@ -234,6 +245,8 @@ class AudioDownloader: NSObject {
             "--audio-format", "mp3",
             "--audio-quality", "320K",
             "--postprocessor-args", "ffmpeg:-b:a 320k",
+            "--paths", "home:\(destination.path)",
+            "--paths", "temp:\(tempDir.path)",
             "--output", outputTemplate,
             "--no-playlist",
             url.absoluteString
@@ -263,6 +276,8 @@ class AudioDownloader: NSObject {
             // in the pipe buffer that the handler may not have read yet.
             pipe.fileHandleForReading.readabilityHandler = nil
             let remaining = pipe.fileHandleForReading.readDataToEndOfFile()
+            // Whatever the outcome (success, failure, cancel), the scratch files go.
+            try? FileManager.default.removeItem(at: tempDir)
             DispatchQueue.main.async {
                 // A cancelled (or superseded) job no longer matches; its result is dropped.
                 guard let self, self.ytDlpProcess === proc else { return }
@@ -287,6 +302,7 @@ class AudioDownloader: NSObject {
             onProgress?(nil)
         } catch {
             pipe.fileHandleForReading.readabilityHandler = nil
+            try? FileManager.default.removeItem(at: tempDir)
             deliverResult(.failure("Failed to launch yt-dlp: \(error.localizedDescription)"))
         }
     }
@@ -400,6 +416,8 @@ class AudioDownloader: NSObject {
         completionHandler = nil
         downloadDestination = nil
         directDownloadURL = nil
+        directDownloadFailure = nil
+        ytDlpTempDir = nil
         ytDlpOutputBuffer = ""
     }
 
@@ -408,6 +426,15 @@ class AudioDownloader: NSObject {
         let handler = completionHandler
         resetJobState()
         DispatchQueue.main.async { handler?(result) }
+    }
+
+    static func httpFailureMessage(statusCode: Int) -> String {
+        switch statusCode {
+        case 401, 403: return "Access denied (HTTP \(statusCode)). The content may require authentication."
+        case 404, 410: return "Content not found (HTTP \(statusCode)). Check that the URL is correct."
+        case 429: return "Rate-limited by the server (HTTP 429). Wait a few minutes and try again."
+        default: return "The server returned HTTP \(statusCode) instead of audio."
+        }
     }
 }
 
@@ -436,6 +463,11 @@ extension AudioDownloader: URLSessionDownloadDelegate {
     ) {
         // The temp file is deleted when this returns, so move it synchronously.
         guard downloadTask === self.downloadTask, let dest = downloadDestination else { return }
+        // An error page (404, 403, ...) is not audio; don't save it under an audio name.
+        if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            directDownloadFailure = Self.httpFailureMessage(statusCode: http.statusCode)
+            return
+        }
         do {
             if FileManager.default.fileExists(atPath: dest.path) {
                 try FileManager.default.removeItem(at: dest)
@@ -452,6 +484,10 @@ extension AudioDownloader: URLSessionDownloadDelegate {
         guard task === downloadTask else { return }
         if let error {
             deliverResult(.failure(error.localizedDescription))
+            return
+        }
+        if let failure = directDownloadFailure {
+            deliverResult(.failure(failure))
             return
         }
         if let url = directDownloadURL {

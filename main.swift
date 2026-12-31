@@ -1,4 +1,5 @@
 import Cocoa
+import ServiceManagement
 
 // MARK: - Menu Bar Controller
 
@@ -17,6 +18,9 @@ class MenuBarController: NSObject, NSMenuDelegate {
     private var updateTimer: Timer?
     private var hideAppsMenuItem: NSMenuItem?
     private var dictationStatusMenuItem: NSMenuItem?
+    private var dictationLanguageMenuItem: NSMenuItem?
+    private var dictationModelMenuItem: NSMenuItem?
+    private var launchAtLoginMenuItem: NSMenuItem?
 
     override init() {
         super.init()
@@ -79,13 +83,19 @@ class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(hdrDictation)
 
         let dictation = NSMenuItem(title: "  Hold ⌥ + Space to Dictate", action: nil, keyEquivalent: "")
-        dictation.toolTip = "Offline speech-to-text via whisper-small"
+        dictation.toolTip = "Offline speech-to-text via whisper.cpp"
         menu.addItem(dictation)
 
         dictationStatusMenuItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         dictationStatusMenuItem?.isEnabled = false
         dictationStatusMenuItem?.isHidden = true
         menu.addItem(dictationStatusMenuItem!)
+
+        dictationLanguageMenuItem = NSMenuItem(title: "  Language", action: nil, keyEquivalent: "")
+        menu.addItem(dictationLanguageMenuItem!)
+
+        dictationModelMenuItem = NSMenuItem(title: "  Model", action: nil, keyEquivalent: "")
+        menu.addItem(dictationModelMenuItem!)
 
         menu.addItem(.separator())
 
@@ -119,6 +129,9 @@ class MenuBarController: NSObject, NSMenuDelegate {
         openFolder.target = self; menu.addItem(openFolder)
 
         menu.addItem(.separator())
+        launchAtLoginMenuItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
+        launchAtLoginMenuItem?.target = self
+        menu.addItem(launchAtLoginMenuItem!)
 
         let about = NSMenuItem(title: "About Switchboard", action: #selector(showAbout), keyEquivalent: "")
         about.target = self; menu.addItem(about)
@@ -133,6 +146,8 @@ class MenuBarController: NSObject, NSMenuDelegate {
         hideAppsMenuItem?.submenu = buildHideAppsMenu()
         updateDownloadMenuState()
         updateDictationMenuState()
+        updateDictationSettingsMenus()
+        updateLaunchAtLoginState()
     }
 
     private func updateDictationMenuState() {
@@ -143,6 +158,73 @@ class MenuBarController: NSObject, NSMenuDelegate {
         dictationStatusMenuItem?.isHidden = false
         dictationStatusMenuItem?.title = "  \(issue.detail)"
         dictationStatusMenuItem?.toolTip = issue.tooltip
+    }
+
+    private func updateDictationSettingsMenus() {
+        let languageName = DictationSettings.languages.first { $0.code == DictationSettings.language }?.name ?? "English"
+        dictationLanguageMenuItem?.title = "  Language: \(languageName)"
+        let languageMenu = NSMenu()
+        for language in DictationSettings.languages {
+            let item = NSMenuItem(title: language.name, action: #selector(selectDictationLanguage(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = language.code
+            item.state = language.code == DictationSettings.language ? .on : .off
+            languageMenu.addItem(item)
+        }
+        dictationLanguageMenuItem?.submenu = languageMenu
+
+        dictationModelMenuItem?.title = "  Model: \(DictationSettings.modelName)"
+        let modelMenu = NSMenu()
+        let models = DictationSettings.installedModels()
+        if models.isEmpty {
+            let none = NSMenuItem(title: "No ggml models in ~/.whisper/models", action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            modelMenu.addItem(none)
+        }
+        for model in models {
+            let item = NSMenuItem(title: model, action: #selector(selectDictationModel(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = model
+            item.state = model == DictationSettings.modelName ? .on : .off
+            modelMenu.addItem(item)
+        }
+        dictationModelMenuItem?.submenu = modelMenu
+    }
+
+    @objc private func selectDictationLanguage(_ sender: NSMenuItem) {
+        guard let code = sender.representedObject as? String else { return }
+        DictationSettings.language = code
+    }
+
+    @objc private func selectDictationModel(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String else { return }
+        DictationSettings.modelName = name
+    }
+
+    private func updateLaunchAtLoginState() {
+        switch SMAppService.mainApp.status {
+        case .enabled: launchAtLoginMenuItem?.state = .on
+        case .requiresApproval: launchAtLoginMenuItem?.state = .mixed
+        default: launchAtLoginMenuItem?.state = .off
+        }
+    }
+
+    @objc private func toggleLaunchAtLogin() {
+        let service = SMAppService.mainApp
+        do {
+            if service.status == .enabled || service.status == .requiresApproval {
+                try service.unregister()
+            } else {
+                try service.register()
+            }
+        } catch {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Couldn't Change Login Item"
+            alert.informativeText = "\(error.localizedDescription)\n\nInstall Switchboard in /Applications and try again."
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+        }
     }
 
     private func updateDownloadMenuState() {

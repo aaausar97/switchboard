@@ -1,0 +1,34 @@
+name: Release
+# Attaches a build to a GitHub release when you publish it.
+on:
+  release:
+    types: [published]
+permissions:
+  contents: write
+jobs:
+  build-and-attach:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - name: Tag must match Info.plist version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          plist_ver=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)
+          [ "v$plist_ver" = "$TAG" ] || { echo "Tag $TAG != Info.plist v$plist_ver"; exit 1; }
+      - name: Test
+        run: bash Tests/ci.sh
+      # Ad-hoc signed for now. When a Developer ID is available: import the cert into a
+      # temporary keychain, sign with `--options runtime`, then notarize with notarytool.
+      - name: Package
+        run: |
+          ditto -c -k --keepParent .build/CI/Switchboard.app Switchboard.zip
+          shasum -a 256 Switchboard.zip > Switchboard.zip.sha256
+      - name: Upload to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" Switchboard.zip Switchboard.zip.sha256 --clobber

@@ -2,11 +2,50 @@ import ApplicationServices
 import AVFoundation
 import Cocoa
 
+/// User-selectable dictation options, persisted in UserDefaults.
+enum DictationSettings {
+    static let languages: [(code: String, name: String)] = [
+        ("en", "English"), ("auto", "Auto-detect"), ("es", "Spanish"), ("fr", "French"),
+        ("de", "German"), ("it", "Italian"), ("pt", "Portuguese"), ("nl", "Dutch"),
+        ("ja", "Japanese"), ("zh", "Chinese"), ("ko", "Korean"), ("ru", "Russian"),
+        ("hi", "Hindi"), ("ar", "Arabic"),
+    ]
+    static let modelsDirectory = NSHomeDirectory() + "/.whisper/models"
+    private static let languageKey = "SwitchboardDictationLanguage"
+    private static let modelKey = "SwitchboardDictationModel"
+    private static let defaultModel = "ggml-small.bin"
+
+    static var language: String {
+        get {
+            let saved = UserDefaults.standard.string(forKey: languageKey) ?? "en"
+            return languages.contains { $0.code == saved } ? saved : "en"
+        }
+        set { UserDefaults.standard.set(newValue, forKey: languageKey) }
+    }
+
+    static var modelName: String {
+        get {
+            // lastPathComponent keeps a hand-edited default inside the models folder.
+            let saved = (UserDefaults.standard.string(forKey: modelKey) as NSString?)?.lastPathComponent
+            return (saved?.isEmpty == false ? saved : nil) ?? defaultModel
+        }
+        set { UserDefaults.standard.set(newValue, forKey: modelKey) }
+    }
+
+    static var modelPath: String { modelsDirectory + "/" + modelName }
+
+    /// ggml model files present in ~/.whisper/models.
+    static func installedModels() -> [String] {
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: modelsDirectory)) ?? []
+        return files.filter { $0.hasPrefix("ggml-") && $0.hasSuffix(".bin") }.sorted()
+    }
+}
+
 // ponytail: one model, whisper-cli subprocess — add parakeet/moonshine when a second engine is worth owning
 final class DictationManager: NSObject {
     static let minHoldDuration: TimeInterval = 0.3
 
-    private let modelPath = NSHomeDirectory() + "/.whisper/models/ggml-small.bin"
+    private var modelPath: String { DictationSettings.modelPath }
 
     private var recorder: AVAudioRecorder?
     private var recordingURL: URL?
@@ -26,7 +65,7 @@ final class DictationManager: NSObject {
         }
         if !FileManager.default.fileExists(atPath: modelPath) {
             return (
-                detail: "Setup: add ggml-small.bin to ~/.whisper/models",
+                detail: "Setup: add \(DictationSettings.modelName) to ~/.whisper/models",
                 tooltip: "Download from huggingface.co/ggerganov/whisper.cpp"
             )
         }
@@ -119,8 +158,9 @@ final class DictationManager: NSObject {
         overlay.showTranscribing()
 
         let modelPath = self.modelPath
+        let language = DictationSettings.language
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let outcome = Self.transcribe(wav: wav, modelPath: modelPath, job: job)
+            let outcome = Self.transcribe(wav: wav, modelPath: modelPath, language: language, job: job)
             DispatchQueue.main.async { self?.finishTranscription(job, outcome) }
         }
     }
@@ -139,7 +179,7 @@ final class DictationManager: NSObject {
     }
 
     /// Runs on a background queue; touches no manager state, only its arguments.
-    private static func transcribe(wav: URL, modelPath: String, job: TranscriptionJob) -> TranscriptionOutcome {
+    private static func transcribe(wav: URL, modelPath: String, language: String, job: TranscriptionJob) -> TranscriptionOutcome {
         let outBase = FileManager.default.temporaryDirectory
             .appendingPathComponent("switchboard-out-\(UUID().uuidString)").path
         let txtPath = outBase + ".txt"
@@ -152,7 +192,7 @@ final class DictationManager: NSObject {
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: cli)
-        process.arguments = ["-m", modelPath, "-f", wav.path, "-of", outBase, "-otxt", "-nt", "-l", "en"]
+        process.arguments = ["-m", modelPath, "-f", wav.path, "-of", outBase, "-otxt", "-nt", "-l", language]
         // Discard output: unread pipes can fill (~64 KB) and deadlock waitUntilExit.
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice

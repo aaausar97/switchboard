@@ -19,7 +19,8 @@ Switchboard is a lightweight macOS menu bar utility for power-user workflows.
 Handy-style offline push-to-talk dictation powered by [whisper.cpp](https://github.com/ggerganov/whisper.cpp).
 
 - **Hold ⌥ + Space** anywhere to dictate
-- Uses the `whisper-small` model (`ggml-small.bin`) — fully offline, no cloud
+- Defaults to the `whisper-small` model (`ggml-small.bin`) — fully offline, no cloud
+- Pick the spoken **Language** (English, auto-detect, and 12 more) and the **Model** (any `ggml-*.bin` in `~/.whisper/models`) from the menu
 - Compact bottom-center **notification pill** while active:
   - **Listening** — red dot + microphone icon
   - **Transcribing** — yellow dot + text icon
@@ -66,7 +67,7 @@ curl -L -o ~/.whisper/models/ggml-small.bin \
   https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin
 ```
 
-Switchboard looks for `whisper-cli` via shared Homebrew-aware tool discovery (`/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`). The model must live at `~/.whisper/models/ggml-small.bin`.
+Switchboard looks for `whisper-cli` via shared Homebrew-aware tool discovery (`/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`). Models are read from `~/.whisper/models/`; `ggml-small.bin` is the default, and any other `ggml-*.bin` you drop there appears in the **Model** menu. For non-English dictation, use a multilingual model (not a `.en` one).
 
 ### Audio URL Downloads
 
@@ -138,6 +139,15 @@ Hotkeys (⌥⇥, ⌥ + Space, ⌥W) are handled through a single Accessibility *
 ## Roadmap
 
 - Additional dictation engines (parakeet, moonshine)
+- True live (stream-based) window previews in the switcher
 - Split into smaller modules
 - More menu bar utilities
 - First-class Xcode project or Swift Package layout
+
+## Menu extras
+
+- **Launch at Login** toggle (install in `/Applications` first).
+
+## License
+
+MIT. See [LICENSE](LICENSE). Security reports: see [SECURITY.md](SECURITY.md).

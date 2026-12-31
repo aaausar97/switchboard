@@ -5,6 +5,13 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         if "slow" in self.path:
             time.sleep(3)
+        if "missing" in self.path:
+            err = b"<html>not found</html>"
+            self.send_response(404)
+            self.send_header("Content-Length", str(len(err)))
+            self.end_headers()
+            self.wfile.write(err)
+            return
         body = b"ID3" + b"\0" * 1024
         try:
             self.send_response(200)
