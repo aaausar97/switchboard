@@ -12,7 +12,7 @@ final class DictationManager: NSObject {
     private var recordingURL: URL?
     private var startedAt: Date?
     private var overlay = DictationOverlay()
-    private var transcribeProcess: Process?
+    private var transcription: TranscriptionJob?
 
     private(set) var isRecording = false
     private(set) var isTranscribing = false
@@ -58,8 +58,9 @@ final class DictationManager: NSObject {
     func cancelIfNeeded() {
         recorder?.stop()
         recorder = nil
-        transcribeProcess?.terminate()
-        transcribeProcess = nil
+        // The job deletes its own audio file when its subprocess exits.
+        transcription?.cancel()
+        transcription = nil
         isRecording = false
         isTranscribing = false
         overlay.hide()
@@ -110,27 +111,44 @@ final class DictationManager: NSObject {
             return
         }
 
+        // The transcription job owns the audio file from here on and deletes it when done.
+        recordingURL = nil
+        let job = TranscriptionJob()
+        transcription = job
         isTranscribing = true
         overlay.showTranscribing()
 
+        let modelPath = self.modelPath
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.transcribe(wav: wav)
+            let outcome = Self.transcribe(wav: wav, modelPath: modelPath, job: job)
+            DispatchQueue.main.async { self?.finishTranscription(job, outcome) }
         }
     }
 
-    private func transcribe(wav: URL) {
-        defer {
-            DispatchQueue.main.async { [weak self] in
-                self?.isTranscribing = false
-                self?.overlay.hide()
-            }
-            cleanupRecordingFile()
+    private func finishTranscription(_ job: TranscriptionJob, _ outcome: TranscriptionOutcome) {
+        // Cancelled (or superseded) jobs no longer match; drop their result.
+        guard transcription === job else { return }
+        transcription = nil
+        isTranscribing = false
+        overlay.hide()
+        switch outcome {
+        case .text(let text): paste(text)
+        case .failed: overlay.flash("Transcription failed")
+        case .empty, .cancelled: break
         }
+    }
 
-        guard let cli = SwitchboardTools.findExecutable("whisper-cli") else { return }
-
+    /// Runs on a background queue; touches no manager state, only its arguments.
+    private static func transcribe(wav: URL, modelPath: String, job: TranscriptionJob) -> TranscriptionOutcome {
         let outBase = FileManager.default.temporaryDirectory
             .appendingPathComponent("switchboard-out-\(UUID().uuidString)").path
+        let txtPath = outBase + ".txt"
+        defer {
+            try? FileManager.default.removeItem(at: wav)
+            try? FileManager.default.removeItem(atPath: txtPath)
+        }
+
+        guard let cli = SwitchboardTools.findExecutable("whisper-cli") else { return .failed }
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: cli)
@@ -140,30 +158,18 @@ final class DictationManager: NSObject {
         process.standardError = FileHandle.nullDevice
 
         do {
-            try process.run()
-            transcribeProcess = process
-            process.waitUntilExit()
-            transcribeProcess = nil
+            guard try job.launch(process) else { return .cancelled }
         } catch {
-            DispatchQueue.main.async { [weak self] in self?.overlay.flash("Transcription failed") }
-            return
+            return .failed
         }
+        process.waitUntilExit()
 
-        guard process.terminationStatus == 0 else {
-            DispatchQueue.main.async { [weak self] in self?.overlay.flash("Transcription failed") }
-            return
-        }
+        if job.isCancelled { return .cancelled }
+        guard process.terminationStatus == 0 else { return .failed }
 
-        let txtPath = outBase + ".txt"
         let text = (try? String(contentsOfFile: txtPath, encoding: .utf8))?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        try? FileManager.default.removeItem(atPath: txtPath)
-
-        guard !text.isEmpty else { return }
-
-        DispatchQueue.main.async { [weak self] in
-            self?.paste(text)
-        }
+        return text.isEmpty ? .empty : .text(text)
     }
 
     private func paste(_ text: String) {
@@ -188,6 +194,44 @@ final class DictationManager: NSObject {
         recordingURL = nil
     }
 
+}
+
+// MARK: - Transcription job
+
+private enum TranscriptionOutcome {
+    case text(String)
+    case empty
+    case failed
+    case cancelled
+}
+
+/// Lets the main thread cancel a whisper-cli run that a background thread launches.
+/// `Process.terminate()` raises if the process was never launched, so launch and
+/// cancel are serialized: once cancelled, `launch` refuses to start the process.
+private final class TranscriptionJob {
+    private let lock = NSLock()
+    private var process: Process?
+    private var cancelled = false
+
+    var isCancelled: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return cancelled
+    }
+
+    /// Returns false (without launching) if the job was already cancelled.
+    func launch(_ process: Process) throws -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !cancelled else { return false }
+        try process.run()
+        self.process = process
+        return true
+    }
+
+    func cancel() {
+        lock.lock(); defer { lock.unlock() }
+        cancelled = true
+        if let process, process.isRunning { process.terminate() }
+    }
 }
 
 // MARK: - Bottom overlay

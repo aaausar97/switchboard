@@ -10,7 +10,7 @@ swiftc -typecheck main.swift AltTabManager.swift AudioRecorder.swift AudioDownlo
 
 echo "== Regression tests =="
 bash Tests/run-window-owner-exclusion.sh
-bash Tests/run-filename-sanitizer.sh
+bash Tests/run-downloader-tests.sh
 
 echo "== Build + sign (scratch bundle) =="
 APP_PATH="$ROOT_DIR/.build/CI/Switchboard.app" ./build.sh

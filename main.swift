@@ -22,14 +22,27 @@ class MenuBarController: NSObject, NSMenuDelegate {
         super.init()
         setupMenuBar()
         wireDictationHotkeys()
-        updateTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.tick() }
-        if let t = updateTimer { RunLoop.main.add(t, forMode: .common) }
     }
 
     private func wireDictationHotkeys() {
         altTabManager.onOptionSpaceDown = { [weak self] in self?.dictationManager.spaceDown() }
         altTabManager.onOptionSpaceUp = { [weak self] in self?.dictationManager.spaceUp() }
         altTabManager.onOptionReleasedDuringDictation = { [weak self] in self?.dictationManager.optionReleased() }
+    }
+
+    // The duration readout only needs a timer while recording; an always-on timer
+    // wakes the CPU 4x/sec for nothing.
+    private func startTickTimer() {
+        guard updateTimer == nil else { return }
+        let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.tick() }
+        t.tolerance = 0.1
+        RunLoop.main.add(t, forMode: .common)
+        updateTimer = t
+    }
+
+    private func stopTickTimer() {
+        updateTimer?.invalidate()
+        updateTimer = nil
     }
     deinit { updateTimer?.invalidate() }
 
@@ -187,6 +200,7 @@ class MenuBarController: NSObject, NSMenuDelegate {
     @objc private func toggleRecording() {
         if AppState.shared.isRecording {
             audioRecorder.stopRecording()
+            stopTickTimer()
             recordingMenuItem.title = "  ⏺  Record System Audio"
             recordingMenuItem.isEnabled = true
             durationMenuItem.isHidden = true
@@ -208,6 +222,7 @@ class MenuBarController: NSObject, NSMenuDelegate {
                     self.recordingMenuItem.title = "  ⏹  Stop Recording"
                     self.recordingMenuItem.isEnabled = true
                     self.durationMenuItem.isHidden = false
+                    self.startTickTimer()
                     self.tick()
                 },
                 onError: { [weak self] in
@@ -346,10 +361,15 @@ class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func quit() {
-        if AppState.shared.isRecording { audioRecorder.stopRecording() }
         if audioDownloader.isDownloading { audioDownloader.cancelDownload() }
         dictationManager.cancelIfNeeded()
-        NSApp.terminate(nil)
+        guard AppState.shared.isRecording else {
+            NSApp.terminate(nil)
+            return
+        }
+        // Finalizing the .m4a is asynchronous; terminating first would leave a corrupt file.
+        audioRecorder.stopRecording { NSApp.terminate(nil) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { NSApp.terminate(nil) }
     }
 }
 

@@ -33,6 +33,12 @@ enum DownloadResult {
 /// Downloads audio from a URL to ~/Downloads/Switchboard.
 /// Supports direct audio file URLs via URLSession and media page URLs
 /// (YouTube, Vimeo, SoundCloud, etc.) via yt-dlp + ffmpeg if installed.
+///
+/// Threading: every property is confined to the main thread. The URLSession delegate
+/// queue is the main queue, and yt-dlp pipe/termination callbacks hop to main before
+/// touching state. Callbacks that belong to a cancelled job are recognised by identity
+/// (`downloadTask` / `ytDlpProcess` no longer match) and ignored, so a cancelled job can
+/// never deliver into a newer one.
 class AudioDownloader: NSObject {
     static let shared = AudioDownloader()
 
@@ -43,19 +49,18 @@ class AudioDownloader: NSObject {
 
     private var downloadTask: URLSessionDownloadTask?
     private var ytDlpProcess: Process?
-    private var isCancelled = false
 
-    // Direct download state (set before task starts, read by delegate)
     private var completionHandler: ((DownloadResult) -> Void)?
     private var downloadDestination: URL?
     private var directDownloadURL: URL?
 
-    // yt-dlp buffered stdout for error reporting
+    // Tail of yt-dlp output, kept for error reporting. Bounded so a long download can't grow it.
     private var ytDlpOutputBuffer = ""
+    private static let maxOutputBytes = 16_384
 
-    // Delegate-based session so URLSession can report download progress.
+    // Delegate callbacks are delivered on the main queue (see threading note above).
     private lazy var session: URLSession = {
-        URLSession(configuration: .default, delegate: self, delegateQueue: nil)
+        URLSession(configuration: .default, delegate: self, delegateQueue: .main)
     }()
 
     // MARK: - Public API
@@ -79,7 +84,6 @@ class AudioDownloader: NSObject {
         }
 
         isDownloading = true
-        isCancelled = false
         completionHandler = completion
 
         let dest = recordingsDirectory()
@@ -92,14 +96,16 @@ class AudioDownloader: NSObject {
     }
 
     func cancelDownload() {
-        isCancelled = true
-        downloadTask?.cancel()
-        downloadTask = nil
-        ytDlpProcess?.terminate()
-        ytDlpProcess = nil
-        isDownloading = false
+        guard isDownloading else { return }
+        let task = downloadTask
+        let process = ytDlpProcess
+        let handler = completionHandler
+        // Detach first so late callbacks from the cancelled job no longer match current state.
+        resetJobState()
         onProgress = nil
-        // completionHandler left in place — delegate will still fire and deliver .cancelled
+        task?.cancel()
+        if let process, process.isRunning { process.terminate() }
+        handler?(.cancelled)
     }
 
     // MARK: - Destination
@@ -145,7 +151,7 @@ class AudioDownloader: NSObject {
         downloadDestination = destination.appendingPathComponent(filename)
         directDownloadURL = nil
 
-        DispatchQueue.main.async { self.onProgress?(nil) }
+        onProgress?(nil)
 
         let task = session.downloadTask(with: url)
         downloadTask = task
@@ -239,53 +245,60 @@ class AudioDownloader: NSObject {
 
         ytDlpOutputBuffer = ""
 
-        // Read yt-dlp stdout in real-time to parse download progress lines.
-        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+        // Read yt-dlp output as it arrives. Runs on a background queue: parse there,
+        // then hop to main with the text and latest progress.
+        pipe.fileHandleForReading.readabilityHandler = { [weak self, weak process] handle in
             let data = handle.availableData
             guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
-            self?.ytDlpOutputBuffer.append(text)
-            for line in text.components(separatedBy: "\n") {
-                if let progress = self?.parseYtDlpProgress(from: line) {
-                    DispatchQueue.main.async { self?.onProgress?(progress) }
-                }
+            let progress = text.components(separatedBy: "\n").compactMap(Self.parseYtDlpProgress).last
+            DispatchQueue.main.async {
+                guard let self, let process, self.ytDlpProcess === process else { return }
+                self.appendYtDlpOutput(text)
+                if let progress { self.onProgress?(progress) }
             }
         }
 
         process.terminationHandler = { [weak self] proc in
-            guard let self else { return }
-
             // Stop the readability handler first, then drain whatever bytes remain
             // in the pipe buffer that the handler may not have read yet.
             pipe.fileHandleForReading.readabilityHandler = nil
             let remaining = pipe.fileHandleForReading.readDataToEndOfFile()
-            if let text = String(data: remaining, encoding: .utf8), !text.isEmpty {
-                self.ytDlpOutputBuffer.append(text)
-            }
+            DispatchQueue.main.async {
+                // A cancelled (or superseded) job no longer matches; its result is dropped.
+                guard let self, self.ytDlpProcess === proc else { return }
+                if let text = String(data: remaining, encoding: .utf8), !text.isEmpty {
+                    self.appendYtDlpOutput(text)
+                }
 
-            if self.isCancelled {
-                self.deliverResult(.cancelled)
-                return
-            }
-
-            if proc.terminationStatus == 0 {
-                let file = self.findLatestDownload(in: destination, after: timestamp)
-                self.deliverResult(.success(file ?? destination))
-            } else {
-                let hint = self.ytDlpErrorHint(from: self.ytDlpOutputBuffer, url: url)
-                self.deliverResult(.failure(hint))
+                if proc.terminationStatus == 0 {
+                    let file = self.findLatestDownload(in: destination, after: timestamp)
+                    self.deliverResult(.success(file ?? destination))
+                } else {
+                    let hint = self.ytDlpErrorHint(from: self.ytDlpOutputBuffer, url: url)
+                    self.deliverResult(.failure(hint))
+                }
             }
         }
 
         do {
-            try process.run()
+            // Assigned before run(): the termination handler only inspects it on main, later.
             ytDlpProcess = process
-            DispatchQueue.main.async { self.onProgress?(nil) }
+            try process.run()
+            onProgress?(nil)
         } catch {
+            pipe.fileHandleForReading.readabilityHandler = nil
             deliverResult(.failure("Failed to launch yt-dlp: \(error.localizedDescription)"))
         }
     }
 
-    private func parseYtDlpProgress(from line: String) -> Double? {
+    private func appendYtDlpOutput(_ text: String) {
+        ytDlpOutputBuffer.append(text)
+        if ytDlpOutputBuffer.utf8.count > Self.maxOutputBytes {
+            ytDlpOutputBuffer = String(ytDlpOutputBuffer.suffix(Self.maxOutputBytes / 2))
+        }
+    }
+
+    private static func parseYtDlpProgress(from line: String) -> Double? {
         guard line.contains("[download]") else { return nil }
         // Match "45.2%" or "100%"
         guard let pctRange = line.range(of: #"\d+\.?\d*(?=%)"#, options: .regularExpression) else { return nil }
@@ -380,9 +393,7 @@ class AudioDownloader: NSObject {
 
     // MARK: - State
 
-    /// Capture and clear the completion handler before calling it so it's always called exactly once.
-    private func deliverResult(_ result: DownloadResult) {
-        let handler = completionHandler
+    private func resetJobState() {
         isDownloading = false
         downloadTask = nil
         ytDlpProcess = nil
@@ -390,11 +401,17 @@ class AudioDownloader: NSObject {
         downloadDestination = nil
         directDownloadURL = nil
         ytDlpOutputBuffer = ""
+    }
+
+    /// Capture and clear the completion handler before calling it so it's always called exactly once.
+    private func deliverResult(_ result: DownloadResult) {
+        let handler = completionHandler
+        resetJobState()
         DispatchQueue.main.async { handler?(result) }
     }
 }
 
-// MARK: - URLSessionDownloadDelegate
+// MARK: - URLSessionDownloadDelegate (main queue)
 
 extension AudioDownloader: URLSessionDownloadDelegate {
 
@@ -405,10 +422,11 @@ extension AudioDownloader: URLSessionDownloadDelegate {
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
+        guard downloadTask === self.downloadTask else { return }
         let progress: Double? = totalBytesExpectedToWrite > 0
             ? Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
             : nil
-        DispatchQueue.main.async { self.onProgress?(progress) }
+        onProgress?(progress)
     }
 
     func urlSession(
@@ -416,7 +434,8 @@ extension AudioDownloader: URLSessionDownloadDelegate {
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
-        guard !isCancelled, let dest = downloadDestination else { return }
+        // The temp file is deleted when this returns, so move it synchronously.
+        guard downloadTask === self.downloadTask, let dest = downloadDestination else { return }
         do {
             if FileManager.default.fileExists(atPath: dest.path) {
                 try FileManager.default.removeItem(at: dest)
@@ -429,10 +448,8 @@ extension AudioDownloader: URLSessionDownloadDelegate {
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if isCancelled {
-            deliverResult(.cancelled)
-            return
-        }
+        // A cancelled or superseded task no longer matches the current job.
+        guard task === downloadTask else { return }
         if let error {
             deliverResult(.failure(error.localizedDescription))
             return
