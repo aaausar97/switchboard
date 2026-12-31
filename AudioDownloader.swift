@@ -155,15 +155,28 @@ class AudioDownloader: NSObject {
     private func outputFilename(from url: URL, response: URLResponse?) -> String {
         if let http = response as? HTTPURLResponse,
            let cd = http.value(forHTTPHeaderField: "Content-Disposition"),
-           let name = contentDispositionFilename(cd) {
-            return timestampedName(name)
+           let name = contentDispositionFilename(cd),
+           let safe = Self.sanitizedFilename(name) {
+            return timestampedName(safe)
         }
-        let name = url.lastPathComponent
-        if !name.isEmpty && name != "/" {
-            return timestampedName(name)
+        if let safe = Self.sanitizedFilename(url.lastPathComponent) {
+            return timestampedName(safe)
         }
         let df = DateFormatter(); df.dateFormat = "yyyy-MM-dd_HH-mm-ss"
         return "download_\(df.string(from: Date())).m4a"
+    }
+
+    /// Reduce an untrusted (URL or server-supplied) name to a single safe path component.
+    /// Returns nil when nothing usable remains. Prevents writing outside the output folder.
+    static func sanitizedFilename(_ raw: String) -> String? {
+        let lastComponent = raw.replacingOccurrences(of: "\\", with: "/")
+            .split(separator: "/", omittingEmptySubsequences: true).last.map(String.init) ?? ""
+        let cleaned = String(lastComponent.unicodeScalars.filter {
+            !CharacterSet.controlCharacters.contains($0) && $0 != ":"
+        }.map(Character.init))
+        let trimmed = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: ". ").union(.whitespacesAndNewlines))
+        guard !trimmed.isEmpty else { return nil }
+        return String(trimmed.prefix(200))
     }
 
     private func contentDispositionFilename(_ header: String) -> String? {

@@ -1216,7 +1216,8 @@ class AltTabManager: NSObject {
         guard let axWindow = axWindow(for: window) else { return false }
         var closeButtonValue: CFTypeRef?
         guard AXUIElementCopyAttributeValue(axWindow, kAXCloseButtonAttribute as CFString, &closeButtonValue) == .success,
-              let closeButtonValue else { return false }
+              let closeButtonValue,
+              CFGetTypeID(closeButtonValue) == AXUIElementGetTypeID() else { return false }
         let closeButton = closeButtonValue as! AXUIElement
         return AXUIElementPerformAction(closeButton, kAXPressAction as CFString) == .success
     }

@@ -135,8 +135,9 @@ final class DictationManager: NSObject {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: cli)
         process.arguments = ["-m", modelPath, "-f", wav.path, "-of", outBase, "-otxt", "-nt", "-l", "en"]
-        process.standardOutput = Pipe()
-        process.standardError = Pipe()
+        // Discard output: unread pipes can fill (~64 KB) and deadlock waitUntilExit.
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
 
         do {
             try process.run()
