@@ -6,3 +6,4 @@ switchboard.new
 *.xcuserstate
 *.xcworkspace/xcuserdata/
 *.xcodeproj/xcuserdata/
+dist/
