@@ -9,9 +9,9 @@
     <key>CFBundleIdentifier</key>
     <string>com.ausarmundra.switchboard</string>
     <key>CFBundleVersion</key>
-    <string>2.0.0</string>
+    <string>2.2.0</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.0.0</string>
+    <string>2.2.0</string>
     <key>CFBundleExecutable</key>
     <string>switchboard</string>
     <key>CFBundleIconFile</key>
