@@ -8,18 +8,19 @@ EXECUTABLE="$BUILD_DIR/switchboard"
 
 mkdir -p "$BUILD_DIR" "$APP_PATH/Contents/MacOS" "$APP_PATH/Contents/Resources"
 
+# Every Swift file under Sources/ (main.swift is the entry point).
+SOURCES=()
+while IFS= read -r f; do SOURCES+=("$f"); done < <(find "$ROOT_DIR/Sources" -name '*.swift' | sort)
+
 echo "Compiling Switchboard..."
 swiftc -o "$EXECUTABLE" \
-  "$ROOT_DIR/main.swift" \
-  "$ROOT_DIR/AltTabManager.swift" \
-  "$ROOT_DIR/AudioRecorder.swift" \
-  "$ROOT_DIR/AudioDownloader.swift" \
-  "$ROOT_DIR/DictationManager.swift" \
+  "${SOURCES[@]}" \
   -framework Cocoa \
   -framework CoreGraphics \
   -framework AVFoundation \
   -framework ScreenCaptureKit \
-  -framework ApplicationServices
+  -framework ApplicationServices \
+  -framework ServiceManagement
 
 echo "Updating app bundle at $APP_PATH..."
 cp "$EXECUTABLE" "$APP_PATH/Contents/MacOS/switchboard"

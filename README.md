@@ -19,7 +19,8 @@ Switchboard is a lightweight macOS menu bar utility for power-user workflows.
 Handy-style offline push-to-talk dictation powered by [whisper.cpp](https://github.com/ggerganov/whisper.cpp).
 
 - **Hold ⌥ + Space** anywhere to dictate
-- Uses the `whisper-small` model (`ggml-small.bin`) — fully offline, no cloud
+- Defaults to the `whisper-small` model (`ggml-small.bin`) — fully offline, no cloud
+- Pick the spoken **Language** (English, auto-detect, and 12 more) and the **Model** (any `ggml-*.bin` in `~/.whisper/models`) from the menu
 - Compact bottom-center **notification pill** while active:
   - **Listening** — red dot + microphone icon
   - **Transcribing** — yellow dot + text icon
@@ -66,7 +67,7 @@ curl -L -o ~/.whisper/models/ggml-small.bin \
   https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin
 ```
 
-Switchboard looks for `whisper-cli` via shared Homebrew-aware tool discovery (`/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`). The model must live at `~/.whisper/models/ggml-small.bin`.
+Switchboard looks for `whisper-cli` via shared Homebrew-aware tool discovery (`/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`). Models are read from `~/.whisper/models/`; `ggml-small.bin` is the default, and any other `ggml-*.bin` you drop there appears in the **Model** menu. For non-English dictation, use a multilingual model (not a `.en` one).
 
 ### Audio URL Downloads
 
@@ -122,22 +123,31 @@ tccutil reset ScreenCapture com.ausarmundra.switchboard
 
 ## Project Layout
 
-| File | Role |
+| Path | Role |
 |---|---|
-| `main.swift` | Menu bar UI, app lifecycle, download dialogs |
-| `AltTabManager.swift` | Option-Tab switcher, CGEvent hotkeys, thumbnails, window activation |
-| `DictationManager.swift` | Offline whisper dictation, notification pill, auto-paste |
-| `AudioRecorder.swift` | ScreenCaptureKit system audio recorder |
-| `AudioDownloader.swift` | URL audio downloader (URLSession + yt-dlp); `SwitchboardTools` shared CLI/PATH helpers |
+| `Sources/App/` | `main.swift` entry + `AppDelegate`, `MenuBarController` (menu UI, download dialogs), `SwitchboardPermissions`, `SwitchboardTools` (Homebrew-aware CLI/PATH lookup), `AppState` |
+| `Sources/Switcher/` | `AltTabManager` (Option-Tab switcher, CGEvent hotkeys, thumbnails, window activation), `ThumbnailCache`, `AltTabSettings` |
+| `Sources/Dictation/` | `DictationManager` (record, whisper-cli, paste), `DictationSettings` (language/model), `DictationOverlay` (notification pill) |
+| `Sources/Audio/` | `AudioRecorder` (ScreenCaptureKit system audio), `AudioDownloader` (URLSession + yt-dlp) |
+| `Tests/` | Regression tests; `bash Tests/ci.sh` runs everything CI runs |
 | `Info.plist` | Bundle metadata and permission descriptions |
 | `Resources/` | App bundle assets |
-| `build.sh` | Build, install, and sign helper |
+| `build.sh` | Build, install, and sign helper (compiles every file under `Sources/`) |
+| `.github/workflows/` | `ci.yml` (PRs/main) and `release.yml` (attaches the zip when a release is published) |
 
 Hotkeys (⌥⇥, ⌥ + Space, ⌥W) are handled through a single Accessibility **CGEvent tap** — no Carbon dependency.
 
 ## Roadmap
 
 - Additional dictation engines (parakeet, moonshine)
-- Split into smaller modules
+- True live (stream-based) window previews in the switcher
 - More menu bar utilities
 - First-class Xcode project or Swift Package layout
+
+## Menu extras
+
+- **Launch at Login** toggle (install in `/Applications` first).
+
+## License
+
+MIT. See [LICENSE](LICENSE). Security reports: see [SECURITY.md](SECURITY.md).

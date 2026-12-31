@@ -3,13 +3,6 @@ import Cocoa
 import CoreGraphics
 import ScreenCaptureKit
 
-// MARK: - App State
-class AppState {
-    static let shared = AppState()
-    var isRecording = false
-    var recordingDuration: TimeInterval = 0
-}
-
 // MARK: - Window Info
 struct WindowInfo {
     let windowID: CGWindowID
@@ -28,247 +21,6 @@ private struct AltTabLayout {
     let gap: CGFloat
     let labelHeight: CGFloat
     let labelGap: CGFloat
-}
-
-// MARK: - Thumbnail Cache
-class ThumbnailCache {
-    static let shared = ThumbnailCache()
-    private var cache: [CGWindowID: NSImage] = [:]
-    private var capturedAt: [CGWindowID: Date] = [:]
-    private let maxEntries = 128
-    private let maxAge: TimeInterval = 1.25
-
-    func get(_ id: CGWindowID) -> NSImage? { cache[id] }
-
-    func isFresh(_ id: CGWindowID) -> Bool {
-        guard let capturedAt = capturedAt[id] else { return false }
-        return Date().timeIntervalSince(capturedAt) < maxAge
-    }
-
-    func set(_ id: CGWindowID, image: NSImage) {
-        if cache.count >= maxEntries {
-            cache.keys.prefix(maxEntries / 2).forEach {
-                cache.removeValue(forKey: $0)
-                capturedAt.removeValue(forKey: $0)
-            }
-        }
-        cache[id] = image
-        capturedAt[id] = Date()
-    }
-}
-
-// MARK: - Settings
-class AltTabSettings {
-    static let shared = AltTabSettings()
-
-    private static let defaultExclusions: Set<String> = [
-        "Stickies", "Window Server", "SystemUIServer",
-        "ControlCenter", "Spotlight", "loginwindow",
-        "Notification Centre", "NotificationCenter", "Notification Center",
-        "Widgets", "WidgetBoard", "widgetsimulator",
-    ]
-    private let key = "SwitchboardExcludedApps"
-
-    // didSet writes to UserDefaults so exclusions survive relaunch.
-    // Swift calls didSet for in-place Set mutations (insert/remove) too.
-    var excludedAppNames: Set<String> {
-        didSet { UserDefaults.standard.set(Array(excludedAppNames), forKey: key) }
-    }
-
-    private init() {
-        if let saved = UserDefaults.standard.array(forKey: key) as? [String] {
-            excludedAppNames = Set(saved)
-        } else {
-            excludedAppNames = Self.defaultExclusions
-        }
-    }
-}
-
-// MARK: - Permissions
-class SwitchboardPermissions {
-    private static var setupTimer: Timer?
-    private static var alertIsShowing = false
-    private static var onReadyCallback: (() -> Void)?
-    private static var screenRecordingProbeStream: SCStream?
-    private static var screenRecordingProbeHandler: ScreenRecordingProbeHandler?
-
-    static var hasAccessibility: Bool {
-        AXIsProcessTrusted()
-    }
-
-    static var hasScreenRecording: Bool {
-        CGPreflightScreenCaptureAccess()
-    }
-
-    @discardableResult
-    static func requestMissingPermissions() -> Bool {
-        if !hasAccessibility {
-            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-            AXIsProcessTrustedWithOptions(options)
-        }
-        return hasAccessibility
-    }
-
-    static func ensureRequiredPermissions(onReady: @escaping () -> Void) {
-        if hasAccessibility {
-            onReady()
-            if !hasScreenRecording {
-                requestScreenRecordingForThumbnails()
-                DispatchQueue.main.async { showPermissionSetupAlert() }
-            }
-            return
-        }
-
-        onReadyCallback = onReady
-        requestMissingPermissions()
-        showPermissionSetupAlert()
-        startPermissionPolling()
-    }
-
-    static func showSwitcherBlockedAlertIfNeeded() {
-        guard !hasAccessibility else { return }
-        showPermissionSetupAlert()
-        startPermissionPolling()
-    }
-
-    private static func startPermissionPolling() {
-        guard setupTimer == nil else { return }
-        setupTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
-            if hasAccessibility {
-                finishPermissionSetup()
-            }
-        }
-        if let setupTimer { RunLoop.main.add(setupTimer, forMode: .common) }
-    }
-
-    private static func finishPermissionSetup() {
-        setupTimer?.invalidate()
-        setupTimer = nil
-        let callback = onReadyCallback
-        onReadyCallback = nil
-        callback?()
-        if !hasScreenRecording {
-            requestScreenRecordingForThumbnails()
-        }
-    }
-
-    private static func showPermissionSetupAlert() {
-        let needsAccessibility = !hasAccessibility
-        let needsScreenRecording = !hasScreenRecording
-        guard !alertIsShowing, needsAccessibility || needsScreenRecording else { return }
-        alertIsShowing = true
-
-        let alert = NSAlert()
-        alert.messageText = "Switchboard Needs Permissions"
-        alert.informativeText = permissionMessage(
-            needsAccessibility: needsAccessibility,
-            needsScreenRecording: needsScreenRecording
-        )
-        if needsAccessibility { alert.addButton(withTitle: "Open Accessibility") }
-        if needsScreenRecording { alert.addButton(withTitle: "Open Screen Recording") }
-        alert.addButton(withTitle: "Check Again")
-        alert.addButton(withTitle: "Quit")
-        NSApp.activate()
-        let response = alert.runModal()
-        alertIsShowing = false
-
-        let openedSettings = handlePermissionAlertResponse(response)
-
-        if hasAccessibility {
-            finishPermissionSetup()
-        }
-
-        guard !hasAccessibility || !hasScreenRecording else { return }
-
-        let delay: TimeInterval = openedSettings ? 8 : 0.75
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            showPermissionSetupAlert()
-        }
-    }
-
-    @discardableResult
-    private static func handlePermissionAlertResponse(_ response: NSApplication.ModalResponse) -> Bool {
-        var buttonIndex = 1
-        var openedSettings = false
-        if !hasAccessibility {
-            if response.rawValue == NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + buttonIndex - 1 {
-                openPrivacyPane("Privacy_Accessibility")
-                openedSettings = true
-            }
-            buttonIndex += 1
-        }
-        if !hasScreenRecording {
-            if response.rawValue == NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + buttonIndex - 1 {
-                requestScreenRecordingForThumbnails()
-                openPrivacyPane("Privacy_ScreenCapture")
-                openedSettings = true
-            }
-            buttonIndex += 1
-        }
-        if response.rawValue == NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + buttonIndex {
-            NSApp.terminate(nil)
-        }
-        return openedSettings
-    }
-
-    private static func permissionMessage(needsAccessibility: Bool, needsScreenRecording: Bool) -> String {
-        var lines: [String] = []
-        if needsAccessibility {
-            lines.append("Option-Tab needs Accessibility to listen for the keyboard shortcut and switch windows.")
-        }
-        if needsScreenRecording {
-            lines.append("Screen Recording is needed for live window thumbnails and system audio capture.")
-        }
-        if needsAccessibility && needsScreenRecording {
-            lines.append("")
-            lines.append("Grant Accessibility first, then Screen Recording.")
-        }
-        return lines.joined(separator: "\n")
-    }
-
-    static func requestScreenRecordingForThumbnails() {
-        guard !hasScreenRecording else { return }
-        CGRequestScreenCaptureAccess()
-        triggerScreenRecordingRegistration()
-    }
-
-    private static func triggerScreenRecordingRegistration() {
-        Task {
-            do {
-                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-                guard let display = content.displays.first else { return }
-                let filter = SCContentFilter(display: display, excludingWindows: [])
-                let config = SCStreamConfiguration()
-                config.width = max(1, Int(display.width))
-                config.height = max(1, Int(display.height))
-                config.showsCursor = false
-                config.minimumFrameInterval = CMTime(value: 1, timescale: 2)
-                config.queueDepth = 1
-
-                let handler = ScreenRecordingProbeHandler()
-                let stream = SCStream(filter: filter, configuration: config, delegate: nil)
-                screenRecordingProbeHandler = handler
-                screenRecordingProbeStream = stream
-                try stream.addStreamOutput(handler, type: .screen, sampleHandlerQueue: .main)
-                try await stream.startCapture()
-                try await Task.sleep(nanoseconds: 800_000_000)
-                try await stream.stopCapture()
-                try stream.removeStreamOutput(handler, type: .screen)
-                screenRecordingProbeStream = nil
-                screenRecordingProbeHandler = nil
-            } catch {
-                // A denied capture is still useful: it forces macOS TCC to register the app.
-                print("Switchboard: Screen Recording registration attempt: \(error.localizedDescription)")
-                screenRecordingProbeStream = nil
-                screenRecordingProbeHandler = nil
-            }
-        }
-    }
-
-    private static func openPrivacyPane(_ pane: String) {
-        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") else { return }
-        NSWorkspace.shared.open(url)
-    }
 }
 
 // MARK: - AltTab Manager
@@ -298,6 +50,7 @@ class AltTabManager: NSObject {
     private var optimisticallyClosingWindowIDs = Set<CGWindowID>()
     private var dismissSwitcherOnOptionRelease = false
     private var dictationSpaceHeld = false
+    private var cacheEvictionWorkItem: DispatchWorkItem?
 
     var onOptionSpaceDown: (() -> Void)?
     var onOptionSpaceUp: (() -> Void)?
@@ -332,13 +85,8 @@ class AltTabManager: NSObject {
             return
         }
         guard eventTap == nil else { return }
-        let mask = CGEventMask(
-            (1 << CGEventType.keyDown.rawValue) |
-            (1 << CGEventType.keyUp.rawValue) |
-            (1 << CGEventType.flagsChanged.rawValue) |
-            (1 << CGEventType.leftMouseDown.rawValue) |
-            (1 << CGEventType.mouseMoved.rawValue)
-        )
+        let eventTypes: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .mouseMoved]
+        let mask: CGEventMask = eventTypes.reduce(0) { $0 | (CGEventMask(1) << CGEventMask($1.rawValue)) }
         guard let tap = makeEventTap(at: .cghidEventTap, mask: mask) ?? makeEventTap(at: .cgSessionEventTap, mask: mask) else {
             print("Switchboard: CGEvent tap failed — grant Accessibility")
             return
@@ -359,6 +107,7 @@ class AltTabManager: NSObject {
         let timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             self?.syncPermissionState()
         }
+        timer.tolerance = 0.5
         RunLoop.main.add(timer, forMode: .common)
         permissionMonitorTimer = timer
     }
@@ -475,6 +224,11 @@ class AltTabManager: NSObject {
     }
 
     private func handleCGEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        // Mouse events only matter while the switcher is up. Bail before the Accessibility
+        // check so a global mouse-move stream costs nothing the rest of the time.
+        if !isShowing, type == .mouseMoved || type == .leftMouseDown {
+            return Unmanaged.passUnretained(event)
+        }
         guard SwitchboardPermissions.hasAccessibility else {
             DispatchQueue.main.async { [weak self] in self?.handleAccessibilityRevoked() }
             return Unmanaged.passUnretained(event)
@@ -550,6 +304,8 @@ class AltTabManager: NSObject {
         refreshTask?.cancel()
         windows = getWindows()
         guard !windows.isEmpty else { return }
+        cacheEvictionWorkItem?.cancel(); cacheEvictionWorkItem = nil
+        ThumbnailCache.shared.retain(only: Set(windows.map(\.windowID)))
         initialMouseLocation = NSEvent.mouseLocation
         mouseSelectionEnabled = false
         dismissSwitcherOnOptionRelease = false
@@ -838,52 +594,59 @@ class AltTabManager: NSObject {
 
     private func captureThumbnails(thumbW: CGFloat, thumbH: CGFloat) {
         captureTask?.cancel()
-        captureTask = Task { [weak self] in
-            guard let self = self else { return }
+        // Main-actor task: `windows` and `isShowing` are main-thread state. Only the
+        // screenshot work itself runs off the main thread.
+        captureTask = Task { @MainActor [weak self] in
+            guard let self else { return }
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-                for win in self.windows {
-                    guard !Task.isCancelled, self.isShowing else { return }
-                    if ThumbnailCache.shared.isFresh(win.windowID) { continue }
-                    guard let scWin = content.windows.first(where: { $0.windowID == win.windowID }) else { continue }
-                    await self.captureScreenshot(scWin, windowID: win.windowID, thumbW: thumbW, thumbH: thumbH)
-                }
+                await self.capture(self.windows, from: content, thumbW: thumbW, thumbH: thumbH, onlyStale: true)
             } catch { print("Thumbnail error: \(error)") }
         }
     }
 
+    /// Live preview while the switcher is open: the selected window refreshes about 3x/sec
+    /// (so a playing video visibly moves), every other window about once per 1.25 s.
+    /// The first pass belongs to `captureThumbnails`, so this waits one tick before starting.
     private func startBackgroundRefresh(thumbW: CGFloat, thumbH: CGFloat) {
         refreshTask?.cancel()
-        refreshTask = Task { [weak self] in
-            guard let self = self else { return }
-            var pass = 0
-            while !Task.isCancelled && self.isShowing {
-                for win in self.windows {
-                    guard !Task.isCancelled, self.isShowing else { return }
-                    let shouldRefresh = pass > 0 || !ThumbnailCache.shared.isFresh(win.windowID)
-                    guard shouldRefresh else { continue }
-                    await self.captureSingle(win, thumbW: thumbW, thumbH: thumbH)
+        refreshTask = Task { @MainActor [weak self] in
+            var tick = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                guard let self, self.isShowing, !Task.isCancelled else { return }
+                guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else { continue }
+                tick += 1
+                if tick % 4 == 0 {
+                    await self.capture(self.windows, from: content, thumbW: thumbW, thumbH: thumbH, onlyStale: false)
+                } else if self.selectedIndex < self.windows.count {
+                    await self.capture([self.windows[self.selectedIndex]], from: content, thumbW: thumbW, thumbH: thumbH, onlyStale: false)
                 }
-                pass += 1
-                try? await Task.sleep(nanoseconds: 1_250_000_000)
             }
         }
     }
 
-    private func captureSingle(_ win: WindowInfo, thumbW: CGFloat, thumbH: CGFloat) async {
-        do {
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            guard let scWin = content.windows.first(where: { $0.windowID == win.windowID }) else { return }
+    /// Captures `wins` in order, resolving every SCWindow from one shared enumeration
+    /// (enumerating per window was the dominant cost of each refresh pass).
+    @MainActor
+    private func capture(_ wins: [WindowInfo], from content: SCShareableContent,
+                         thumbW: CGFloat, thumbH: CGFloat, onlyStale: Bool) async {
+        let scWindows = Dictionary(content.windows.map { ($0.windowID, $0) }, uniquingKeysWith: { first, _ in first })
+        for win in wins {
+            guard !Task.isCancelled, isShowing else { return }
+            if onlyStale, ThumbnailCache.shared.isFresh(win.windowID) { continue }
+            guard let scWin = scWindows[win.windowID] else { continue }
             await captureScreenshot(scWin, windowID: win.windowID, thumbW: thumbW, thumbH: thumbH)
-        } catch {}
+        }
     }
 
     private func captureScreenshot(_ scWindow: SCWindow, windowID: CGWindowID, thumbW: CGFloat, thumbH: CGFloat) async {
         for attempt in 0..<2 {
-            if let image = await captureScreenshotOnce(scWindow, thumbW: thumbW, thumbH: thumbH),
-               !isMostlyBlack(image) || attempt == 1 {
-                ThumbnailCache.shared.set(windowID, image: image)
-                DispatchQueue.main.async { [weak self] in self?.updateThumbnail(windowID: windowID, image: image) }
+            guard !Task.isCancelled else { return }
+            if let shot = await captureScreenshotOnce(scWindow, thumbW: thumbW, thumbH: thumbH),
+               !shot.mostlyBlack || attempt == 1 {
+                ThumbnailCache.shared.set(windowID, image: shot.image)
+                DispatchQueue.main.async { [weak self] in self?.updateThumbnail(windowID: windowID, image: shot.image) }
                 return
             }
             if attempt == 0 {
@@ -892,7 +655,7 @@ class AltTabManager: NSObject {
         }
     }
 
-    private func captureScreenshotOnce(_ scWindow: SCWindow, thumbW: CGFloat, thumbH: CGFloat) async -> NSImage? {
+    private func captureScreenshotOnce(_ scWindow: SCWindow, thumbW: CGFloat, thumbH: CGFloat) async -> (image: NSImage, mostlyBlack: Bool)? {
         do {
             let config = SCStreamConfiguration()
             let windowSize = scWindow.frame.size
@@ -905,18 +668,14 @@ class AltTabManager: NSObject {
             }
             let filter = SCContentFilter(desktopIndependentWindow: scWindow)
             let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-            return makeDisplayImage(from: cgImage)
+            // Work on the CGImage directly: the old path re-encoded every capture as TIFF
+            // just to sample 64 pixels.
+            let trimmed = croppedToVisibleContent(cgImage)
+            let image = NSImage(cgImage: trimmed, size: NSSize(width: trimmed.width, height: trimmed.height))
+            return (image, isMostlyBlack(trimmed))
         } catch {
             return nil
         }
-    }
-
-    private func makeDisplayImage(from cgImage: CGImage) -> NSImage {
-        let trimmed = croppedToVisibleContent(cgImage)
-        let rep = NSBitmapImageRep(cgImage: trimmed)
-        let image = NSImage(size: NSSize(width: rep.pixelsWide, height: rep.pixelsHigh))
-        image.addRepresentation(rep)
-        return image
     }
 
     /// Trims uniform dark/empty margins so aspect-fit centers visible window content, not capture padding.
@@ -956,9 +715,8 @@ class AltTabManager: NSObject {
         return cgImage.cropping(to: cropRect) ?? cgImage
     }
 
-    private func isMostlyBlack(_ image: NSImage) -> Bool {
-        guard let tiff = image.tiffRepresentation,
-              let bitmap = NSBitmapImageRep(data: tiff) else { return false }
+    private func isMostlyBlack(_ cgImage: CGImage) -> Bool {
+        let bitmap = NSBitmapImageRep(cgImage: cgImage)
 
         let sampleSize = 8
         let width = max(1, bitmap.pixelsWide)
@@ -1195,12 +953,17 @@ class AltTabManager: NSObject {
         }
         altTabPanel?.orderOut(nil); altTabPanel = nil
         thumbnailViews.removeAll(); thumbnailViewsByWindowID.removeAll(); labelViews.removeAll(); tileViews.removeAll()
+        // Thumbnails are large; don't keep them resident while the switcher sits unused.
+        cacheEvictionWorkItem?.cancel()
+        let eviction = DispatchWorkItem { ThumbnailCache.shared.removeAll() }
+        cacheEvictionWorkItem = eviction
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60, execute: eviction)
     }
 
     private func activateWindow(_ window: WindowInfo) {
         let app = NSRunningApplication(processIdentifier: window.pid)
         guard let axWindow = axWindow(for: window) else {
-            app?.activate(options: .activateIgnoringOtherApps)
+            app?.activate(options: [])
             return
         }
         // Raise the specific window first (makes it frontmost in app's window stack),
@@ -1209,14 +972,15 @@ class AltTabManager: NSObject {
         let axApp = AXUIElementCreateApplication(window.pid)
         AXUIElementPerformAction(axWindow, kAXRaiseAction as CFString)
         AXUIElementSetAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, axWindow)
-        app?.activate(options: .activateIgnoringOtherApps)
+        app?.activate(options: [])
     }
 
     private func requestWindowClose(_ window: WindowInfo) -> Bool {
         guard let axWindow = axWindow(for: window) else { return false }
         var closeButtonValue: CFTypeRef?
         guard AXUIElementCopyAttributeValue(axWindow, kAXCloseButtonAttribute as CFString, &closeButtonValue) == .success,
-              let closeButtonValue else { return false }
+              let closeButtonValue,
+              CFGetTypeID(closeButtonValue) == AXUIElementGetTypeID() else { return false }
         let closeButton = closeButtonValue as! AXUIElement
         return AXUIElementPerformAction(closeButton, kAXPressAction as CFString) == .success
     }
@@ -1399,6 +1163,8 @@ class AltTabManager: NSObject {
     private func getWindows() -> [WindowInfo] {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
         var result: [WindowInfo] = []
+        var bundleIDsByPID: [pid_t: String?] = [:]
+        let excluded = AltTabSettings.shared.excludedAppNames
         for d in list {
             guard let wid = d[kCGWindowNumber as String] as? CGWindowID,
                   let bd = d[kCGWindowBounds as String] as? [String: CGFloat],
@@ -1411,8 +1177,14 @@ class AltTabManager: NSObject {
             guard al > 0.01, ly >= 0, ly <= 2 else { continue }
             let b = CGRect(x: bd["X"] ?? 0, y: bd["Y"] ?? 0, width: bd["Width"] ?? 0, height: bd["Height"] ?? 0)
             guard b.width > 50, b.height > 50 else { continue }
-            let bundleIdentifier = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
-            guard !Self.isWindowOwnerExcluded(ownerName: own, bundleIdentifier: bundleIdentifier, excludedAppNames: AltTabSettings.shared.excludedAppNames) else { continue }
+            let bundleIdentifier: String?
+            if let cached = bundleIDsByPID[pid] {
+                bundleIdentifier = cached
+            } else {
+                bundleIdentifier = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+                bundleIDsByPID[pid] = bundleIdentifier
+            }
+            guard !Self.isWindowOwnerExcluded(ownerName: own, bundleIdentifier: bundleIdentifier, excludedAppNames: excluded) else { continue }
             // NO dedup — show ALL windows, even same app
             result.append(WindowInfo(windowID: wid, title: d[kCGWindowName as String] as? String ?? "", appName: own, bounds: b, pid: pid))
         }
@@ -1447,8 +1219,4 @@ private class ThumbnailTileView: NSView {
     override func mouseDown(with event: NSEvent) {
         onClick?(index)
     }
-}
-
-private class ScreenRecordingProbeHandler: NSObject, SCStreamOutput {
-    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {}
 }
