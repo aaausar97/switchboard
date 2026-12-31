@@ -2,8 +2,10 @@
 Update after relevant changes; keep the handoff current and the newest five change entries.
 
 ## Current handoff
-- Assigned worktree: wt/t_e12ec6ee; no commits, installation, or launch authorized.
-- Exact-bundle CUA exclusion implemented and regression/build gates passed. Manual MacBook GUI QA remains pending (checklist below).
+- v2.2.0 released from `main`. Single check entry point: `bash Tests/ci.sh` (also run by GitHub Actions on PRs; `release.yml` attaches Switchboard.zip on publish).
+- Ad-hoc signed, not notarized. Pending: Developer ID signing + notarization (see comment in `.github/workflows/release.yml`).
+- Threading rules: AudioDownloader state is main-thread only; dictation transcription touches no manager state; ThumbnailCache is locked; recorder state lives in a per-recording writer session. Keep it that way.
+- Each ad-hoc build is a new identity to macOS: re-grant Accessibility/Screen Recording (`tccutil reset`) when testing a new build.
 
 ## Behaviors to preserve
 - User exclusions persist under SwitchboardExcludedApps and replace defaults when present.
