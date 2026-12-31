@@ -868,16 +868,23 @@ class AltTabManager: NSObject {
         }
     }
 
-    /// Periodically re-captures while the switcher is open. The first pass belongs to
-    /// `captureThumbnails`, so this waits one interval before starting.
+    /// Live preview while the switcher is open: the selected window refreshes about 3x/sec
+    /// (so a playing video visibly moves), every other window about once per 1.25 s.
+    /// The first pass belongs to `captureThumbnails`, so this waits one tick before starting.
     private func startBackgroundRefresh(thumbW: CGFloat, thumbH: CGFloat) {
         refreshTask?.cancel()
         refreshTask = Task { @MainActor [weak self] in
+            var tick = 0
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 1_250_000_000)
+                try? await Task.sleep(nanoseconds: 300_000_000)
                 guard let self, self.isShowing, !Task.isCancelled else { return }
                 guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else { continue }
-                await self.capture(self.windows, from: content, thumbW: thumbW, thumbH: thumbH, onlyStale: false)
+                tick += 1
+                if tick % 4 == 0 {
+                    await self.capture(self.windows, from: content, thumbW: thumbW, thumbH: thumbH, onlyStale: false)
+                } else if self.selectedIndex < self.windows.count {
+                    await self.capture([self.windows[self.selectedIndex]], from: content, thumbW: thumbW, thumbH: thumbH, onlyStale: false)
+                }
             }
         }
     }
