@@ -4,10 +4,6 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-echo "== Typecheck =="
-swiftc -typecheck main.swift AltTabManager.swift AudioRecorder.swift AudioDownloader.swift DictationManager.swift \
-  -framework Cocoa -framework CoreGraphics -framework AVFoundation -framework ScreenCaptureKit -framework ApplicationServices
-
 echo "== Regression tests =="
 bash Tests/run-window-owner-exclusion.sh
 bash Tests/run-downloader-tests.sh

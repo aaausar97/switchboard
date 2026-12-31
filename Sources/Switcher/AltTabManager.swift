@@ -3,13 +3,6 @@ import Cocoa
 import CoreGraphics
 import ScreenCaptureKit
 
-// MARK: - App State
-class AppState {
-    static let shared = AppState()
-    var isRecording = false
-    var recordingDuration: TimeInterval = 0
-}
-
 // MARK: - Window Info
 struct WindowInfo {
     let windowID: CGWindowID
@@ -28,262 +21,6 @@ private struct AltTabLayout {
     let gap: CGFloat
     let labelHeight: CGFloat
     let labelGap: CGFloat
-}
-
-// MARK: - Thumbnail Cache
-class ThumbnailCache {
-    static let shared = ThumbnailCache()
-    // Written by capture tasks off the main thread and read by the UI, so every access takes the lock.
-    private let lock = NSLock()
-    private var cache: [CGWindowID: (image: NSImage, capturedAt: Date)] = [:]
-    private let maxEntries = 48
-    private let maxAge: TimeInterval = 1.25
-
-    func get(_ id: CGWindowID) -> NSImage? {
-        lock.lock(); defer { lock.unlock() }
-        return cache[id]?.image
-    }
-
-    func isFresh(_ id: CGWindowID) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        guard let entry = cache[id] else { return false }
-        return Date().timeIntervalSince(entry.capturedAt) < maxAge
-    }
-
-    func set(_ id: CGWindowID, image: NSImage) {
-        lock.lock(); defer { lock.unlock() }
-        if cache[id] == nil, cache.count >= maxEntries,
-           let oldest = cache.min(by: { $0.value.capturedAt < $1.value.capturedAt })?.key {
-            cache.removeValue(forKey: oldest)
-        }
-        cache[id] = (image, Date())
-    }
-
-    /// Drops thumbnails of windows that no longer exist.
-    func retain(only ids: Set<CGWindowID>) {
-        lock.lock(); defer { lock.unlock() }
-        cache = cache.filter { ids.contains($0.key) }
-    }
-
-    func removeAll() {
-        lock.lock(); defer { lock.unlock() }
-        cache.removeAll()
-    }
-}
-
-// MARK: - Settings
-class AltTabSettings {
-    static let shared = AltTabSettings()
-
-    private static let defaultExclusions: Set<String> = [
-        "Stickies", "Window Server", "SystemUIServer",
-        "ControlCenter", "Spotlight", "loginwindow",
-        "Notification Centre", "NotificationCenter", "Notification Center",
-        "Widgets", "WidgetBoard", "widgetsimulator",
-    ]
-    private let key = "SwitchboardExcludedApps"
-
-    // didSet writes to UserDefaults so exclusions survive relaunch.
-    // Swift calls didSet for in-place Set mutations (insert/remove) too.
-    var excludedAppNames: Set<String> {
-        didSet { UserDefaults.standard.set(Array(excludedAppNames), forKey: key) }
-    }
-
-    private init() {
-        if let saved = UserDefaults.standard.array(forKey: key) as? [String] {
-            excludedAppNames = Set(saved)
-        } else {
-            excludedAppNames = Self.defaultExclusions
-        }
-    }
-}
-
-// MARK: - Permissions
-class SwitchboardPermissions {
-    private static var setupTimer: Timer?
-    private static var alertIsShowing = false
-    private static var onReadyCallback: (() -> Void)?
-    private static var screenRecordingProbeStream: SCStream?
-    private static var screenRecordingProbeHandler: ScreenRecordingProbeHandler?
-
-    static var hasAccessibility: Bool {
-        AXIsProcessTrusted()
-    }
-
-    static var hasScreenRecording: Bool {
-        CGPreflightScreenCaptureAccess()
-    }
-
-    @discardableResult
-    static func requestMissingPermissions() -> Bool {
-        if !hasAccessibility {
-            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-            AXIsProcessTrustedWithOptions(options)
-        }
-        return hasAccessibility
-    }
-
-    static func ensureRequiredPermissions(onReady: @escaping () -> Void) {
-        if hasAccessibility {
-            onReady()
-            if !hasScreenRecording {
-                requestScreenRecordingForThumbnails()
-                DispatchQueue.main.async { showPermissionSetupAlert() }
-            }
-            return
-        }
-
-        onReadyCallback = onReady
-        requestMissingPermissions()
-        showPermissionSetupAlert()
-        startPermissionPolling()
-    }
-
-    static func showSwitcherBlockedAlertIfNeeded() {
-        guard !hasAccessibility else { return }
-        showPermissionSetupAlert()
-        startPermissionPolling()
-    }
-
-    private static func startPermissionPolling() {
-        guard setupTimer == nil else { return }
-        setupTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
-            if hasAccessibility {
-                finishPermissionSetup()
-            }
-        }
-        setupTimer?.tolerance = 0.5
-        if let setupTimer { RunLoop.main.add(setupTimer, forMode: .common) }
-    }
-
-    private static func finishPermissionSetup() {
-        setupTimer?.invalidate()
-        setupTimer = nil
-        let callback = onReadyCallback
-        onReadyCallback = nil
-        callback?()
-        if !hasScreenRecording {
-            requestScreenRecordingForThumbnails()
-        }
-    }
-
-    private static func showPermissionSetupAlert() {
-        let needsAccessibility = !hasAccessibility
-        let needsScreenRecording = !hasScreenRecording
-        guard !alertIsShowing, needsAccessibility || needsScreenRecording else { return }
-        alertIsShowing = true
-
-        let alert = NSAlert()
-        alert.messageText = "Switchboard Needs Permissions"
-        alert.informativeText = permissionMessage(
-            needsAccessibility: needsAccessibility,
-            needsScreenRecording: needsScreenRecording
-        )
-        if needsAccessibility { alert.addButton(withTitle: "Open Accessibility") }
-        if needsScreenRecording { alert.addButton(withTitle: "Open Screen Recording") }
-        alert.addButton(withTitle: "Check Again")
-        alert.addButton(withTitle: "Quit")
-        NSApp.activate()
-        let response = alert.runModal()
-        alertIsShowing = false
-
-        let openedSettings = handlePermissionAlertResponse(response)
-
-        if hasAccessibility {
-            finishPermissionSetup()
-        }
-
-        guard !hasAccessibility || !hasScreenRecording else { return }
-
-        let delay: TimeInterval = openedSettings ? 8 : 0.75
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            showPermissionSetupAlert()
-        }
-    }
-
-    @discardableResult
-    private static func handlePermissionAlertResponse(_ response: NSApplication.ModalResponse) -> Bool {
-        var buttonIndex = 1
-        var openedSettings = false
-        if !hasAccessibility {
-            if response.rawValue == NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + buttonIndex - 1 {
-                openPrivacyPane("Privacy_Accessibility")
-                openedSettings = true
-            }
-            buttonIndex += 1
-        }
-        if !hasScreenRecording {
-            if response.rawValue == NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + buttonIndex - 1 {
-                requestScreenRecordingForThumbnails()
-                openPrivacyPane("Privacy_ScreenCapture")
-                openedSettings = true
-            }
-            buttonIndex += 1
-        }
-        if response.rawValue == NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + buttonIndex {
-            NSApp.terminate(nil)
-        }
-        return openedSettings
-    }
-
-    private static func permissionMessage(needsAccessibility: Bool, needsScreenRecording: Bool) -> String {
-        var lines: [String] = []
-        if needsAccessibility {
-            lines.append("Option-Tab needs Accessibility to listen for the keyboard shortcut and switch windows.")
-        }
-        if needsScreenRecording {
-            lines.append("Screen Recording is needed for live window thumbnails and system audio capture.")
-        }
-        if needsAccessibility && needsScreenRecording {
-            lines.append("")
-            lines.append("Grant Accessibility first, then Screen Recording.")
-        }
-        return lines.joined(separator: "\n")
-    }
-
-    static func requestScreenRecordingForThumbnails() {
-        guard !hasScreenRecording else { return }
-        CGRequestScreenCaptureAccess()
-        triggerScreenRecordingRegistration()
-    }
-
-    private static func triggerScreenRecordingRegistration() {
-        Task {
-            do {
-                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-                guard let display = content.displays.first else { return }
-                let filter = SCContentFilter(display: display, excludingWindows: [])
-                let config = SCStreamConfiguration()
-                config.width = max(1, Int(display.width))
-                config.height = max(1, Int(display.height))
-                config.showsCursor = false
-                config.minimumFrameInterval = CMTime(value: 1, timescale: 2)
-                config.queueDepth = 1
-
-                let handler = ScreenRecordingProbeHandler()
-                let stream = SCStream(filter: filter, configuration: config, delegate: nil)
-                screenRecordingProbeHandler = handler
-                screenRecordingProbeStream = stream
-                try stream.addStreamOutput(handler, type: .screen, sampleHandlerQueue: .main)
-                try await stream.startCapture()
-                try await Task.sleep(nanoseconds: 800_000_000)
-                try await stream.stopCapture()
-                try stream.removeStreamOutput(handler, type: .screen)
-                screenRecordingProbeStream = nil
-                screenRecordingProbeHandler = nil
-            } catch {
-                // A denied capture is still useful: it forces macOS TCC to register the app.
-                print("Switchboard: Screen Recording registration attempt: \(error.localizedDescription)")
-                screenRecordingProbeStream = nil
-                screenRecordingProbeHandler = nil
-            }
-        }
-    }
-
-    private static func openPrivacyPane(_ pane: String) {
-        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") else { return }
-        NSWorkspace.shared.open(url)
-    }
 }
 
 // MARK: - AltTab Manager
@@ -1226,7 +963,7 @@ class AltTabManager: NSObject {
     private func activateWindow(_ window: WindowInfo) {
         let app = NSRunningApplication(processIdentifier: window.pid)
         guard let axWindow = axWindow(for: window) else {
-            app?.activate(options: .activateIgnoringOtherApps)
+            app?.activate(options: [])
             return
         }
         // Raise the specific window first (makes it frontmost in app's window stack),
@@ -1235,7 +972,7 @@ class AltTabManager: NSObject {
         let axApp = AXUIElementCreateApplication(window.pid)
         AXUIElementPerformAction(axWindow, kAXRaiseAction as CFString)
         AXUIElementSetAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, axWindow)
-        app?.activate(options: .activateIgnoringOtherApps)
+        app?.activate(options: [])
     }
 
     private func requestWindowClose(_ window: WindowInfo) -> Bool {
@@ -1482,8 +1219,4 @@ private class ThumbnailTileView: NSView {
     override func mouseDown(with event: NSEvent) {
         onClick?(index)
     }
-}
-
-private class ScreenRecordingProbeHandler: NSObject, SCStreamOutput {
-    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {}
 }

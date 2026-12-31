@@ -7,7 +7,8 @@ mkdir -p "$BUILD_DIR" "$ROOT_DIR/.build/ModuleCache"
 export CLANG_MODULE_CACHE_PATH="$ROOT_DIR/.build/ModuleCache"
 
 swiftc -parse-as-library -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
-  "$ROOT_DIR/AudioDownloader.swift" \
+  "$ROOT_DIR/Sources/Audio/AudioDownloader.swift" \
+  "$ROOT_DIR/Sources/App/SwitchboardTools.swift" \
   "$ROOT_DIR/Tests/DownloaderTests.swift" \
   -framework Foundation \
   -o "$BUILD_DIR/downloader-tests"

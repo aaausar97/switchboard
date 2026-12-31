@@ -1,8 +1,6 @@
 import Cocoa
 import ServiceManagement
 
-// MARK: - Menu Bar Controller
-
 class MenuBarController: NSObject, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private let audioRecorder = SystemAudioRecorder()
@@ -50,23 +48,33 @@ class MenuBarController: NSObject, NSMenuDelegate {
     }
     deinit { updateTimer?.invalidate() }
 
-    private func setupMenuBar() {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private func sectionHeader(_ title: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.attributedTitle = NSAttributedString(string: title,
+            attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .bold), .foregroundColor: NSColor.secondaryLabelColor])
+        return item
+    }
+
+    private func showIdleStatusIcon() {
         if let image = NSImage(systemSymbolName: "wrench.and.screwdriver.fill", accessibilityDescription: "Switchboard") {
             image.isTemplate = true
             statusItem.button?.image = image
+            statusItem.button?.title = ""
         } else {
+            statusItem.button?.image = nil
             statusItem.button?.title = "⚙"
         }
+    }
+
+    private func setupMenuBar() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        showIdleStatusIcon()
         statusItem.button?.toolTip = "Switchboard"
 
         let menu = NSMenu(); menu.delegate = self
 
         // Window Switcher
-        let hdr1 = NSMenuItem(title: "WINDOW SWITCHER", action: nil, keyEquivalent: "")
-        hdr1.attributedTitle = NSAttributedString(string: "WINDOW SWITCHER",
-            attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .bold), .foregroundColor: NSColor.secondaryLabelColor])
-        menu.addItem(hdr1)
+        menu.addItem(sectionHeader("WINDOW SWITCHER"))
 
         let altTab = NSMenuItem(title: "  Show Option-Tab (⌥⇥)", action: #selector(showAltTab), keyEquivalent: "")
         altTab.target = self; menu.addItem(altTab)
@@ -77,10 +85,7 @@ class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
 
         // Dictation
-        let hdrDictation = NSMenuItem(title: "DICTATION", action: nil, keyEquivalent: "")
-        hdrDictation.attributedTitle = NSAttributedString(string: "DICTATION",
-            attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .bold), .foregroundColor: NSColor.secondaryLabelColor])
-        menu.addItem(hdrDictation)
+        menu.addItem(sectionHeader("DICTATION"))
 
         let dictation = NSMenuItem(title: "  Hold ⌥ + Space to Dictate", action: nil, keyEquivalent: "")
         dictation.toolTip = "Offline speech-to-text via whisper.cpp"
@@ -100,10 +105,7 @@ class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
 
         // Audio
-        let hdr2 = NSMenuItem(title: "AUDIO", action: nil, keyEquivalent: "")
-        hdr2.attributedTitle = NSAttributedString(string: "AUDIO",
-            attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .bold), .foregroundColor: NSColor.secondaryLabelColor])
-        menu.addItem(hdr2)
+        menu.addItem(sectionHeader("AUDIO"))
 
         recordingMenuItem = NSMenuItem(title: "  ⏺  Record System Audio", action: #selector(toggleRecording), keyEquivalent: "r")
         recordingMenuItem.target = self; menu.addItem(recordingMenuItem)
@@ -286,10 +288,7 @@ class MenuBarController: NSObject, NSMenuDelegate {
             recordingMenuItem.title = "  ⏺  Record System Audio"
             recordingMenuItem.isEnabled = true
             durationMenuItem.isHidden = true
-            statusItem.button?.title = ""
-            let image = NSImage(systemSymbolName: "wrench.and.screwdriver.fill", accessibilityDescription: "Switchboard")
-            image?.isTemplate = true
-            statusItem.button?.image = image
+            showIdleStatusIcon()
         } else {
             SwitchboardPermissions.requestScreenRecordingForThumbnails()
             // Show feedback immediately while ScreenCaptureKit spins up (can take ~300ms).
@@ -312,10 +311,7 @@ class MenuBarController: NSObject, NSMenuDelegate {
                     // Restore idle state — screen recording permission may be missing.
                     self.recordingMenuItem.title = "  ⏺  Record System Audio"
                     self.recordingMenuItem.isEnabled = true
-                    self.statusItem.button?.title = ""
-                    let image = NSImage(systemSymbolName: "wrench.and.screwdriver.fill", accessibilityDescription: "Switchboard")
-                    image?.isTemplate = true
-                    self.statusItem.button?.image = image
+                    self.showIdleStatusIcon()
                 }
             )
         }
@@ -428,16 +424,14 @@ class MenuBarController: NSObject, NSMenuDelegate {
         cancelDownloadMenuItem.isHidden = true
         updateDownloadMenuState()
         if !AppState.shared.isRecording {
-            let image = NSImage(systemSymbolName: "wrench.and.screwdriver.fill", accessibilityDescription: "Switchboard")
-            image?.isTemplate = true
-            statusItem.button?.image = image
-            statusItem.button?.title = ""
+            showIdleStatusIcon()
         }
     }
 
     @objc private func showAbout() {
         let a = NSAlert()
-        a.messageText = "Switchboard v2.2.0"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        a.messageText = "Switchboard v\(version)"
         a.informativeText = "⌥⇥  Windows-style Option-Tab switcher\n⌥ + Space  Hold to dictate\n⏺  System audio recorder\n⬇︎  Audio URL downloader\n\nBuilt with Swift."
         a.addButton(withTitle: "OK"); a.runModal()
     }
@@ -454,45 +448,3 @@ class MenuBarController: NSObject, NSMenuDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { NSApp.terminate(nil) }
     }
 }
-
-// MARK: - Pasteable Text Field
-
-/// NSTextField subclass that correctly routes ⌘V/C/A/X/Z through the
-/// field editor when used inside an NSAlert accessory view.
-class PasteableTextField: NSTextField {
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard event.type == .keyDown,
-              event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command else {
-            return super.performKeyEquivalent(with: event)
-        }
-        switch event.charactersIgnoringModifiers {
-        case "v": return NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: self)
-        case "c": return NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: self)
-        case "a": return NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: self)
-        case "x": return NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: self)
-        case "z": return NSApp.sendAction(Selector(("undo:")), to: nil, from: self)
-        default:  return super.performKeyEquivalent(with: event)
-        }
-    }
-}
-
-// MARK: - App Delegate
-
-class AppDelegate: NSObject, NSApplicationDelegate {
-    var menuBarController: MenuBarController!
-
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.accessory)
-        menuBarController = MenuBarController()
-        SwitchboardPermissions.ensureRequiredPermissions { [weak self] in
-            self?.menuBarController.altTabManager.registerHotkey()
-        }
-    }
-}
-
-// MARK: - Main
-
-let app = NSApplication.shared
-let delegate = AppDelegate()
-app.delegate = delegate
-app.run()

@@ -123,16 +123,17 @@ tccutil reset ScreenCapture com.ausarmundra.switchboard
 
 ## Project Layout
 
-| File | Role |
+| Path | Role |
 |---|---|
-| `main.swift` | Menu bar UI, app lifecycle, download dialogs |
-| `AltTabManager.swift` | Option-Tab switcher, CGEvent hotkeys, thumbnails, window activation |
-| `DictationManager.swift` | Offline whisper dictation, notification pill, auto-paste |
-| `AudioRecorder.swift` | ScreenCaptureKit system audio recorder |
-| `AudioDownloader.swift` | URL audio downloader (URLSession + yt-dlp); `SwitchboardTools` shared CLI/PATH helpers |
+| `Sources/App/` | `main.swift` entry + `AppDelegate`, `MenuBarController` (menu UI, download dialogs), `SwitchboardPermissions`, `SwitchboardTools` (Homebrew-aware CLI/PATH lookup), `AppState` |
+| `Sources/Switcher/` | `AltTabManager` (Option-Tab switcher, CGEvent hotkeys, thumbnails, window activation), `ThumbnailCache`, `AltTabSettings` |
+| `Sources/Dictation/` | `DictationManager` (record, whisper-cli, paste), `DictationSettings` (language/model), `DictationOverlay` (notification pill) |
+| `Sources/Audio/` | `AudioRecorder` (ScreenCaptureKit system audio), `AudioDownloader` (URLSession + yt-dlp) |
+| `Tests/` | Regression tests; `bash Tests/ci.sh` runs everything CI runs |
 | `Info.plist` | Bundle metadata and permission descriptions |
 | `Resources/` | App bundle assets |
-| `build.sh` | Build, install, and sign helper |
+| `build.sh` | Build, install, and sign helper (compiles every file under `Sources/`) |
+| `.github/workflows/` | `ci.yml` (PRs/main) and `release.yml` (attaches the zip when a release is published) |
 
 Hotkeys (⌥⇥, ⌥ + Space, ⌥W) are handled through a single Accessibility **CGEvent tap** — no Carbon dependency.
 
@@ -140,7 +141,6 @@ Hotkeys (⌥⇥, ⌥ + Space, ⌥W) are handled through a single Accessibility *
 
 - Additional dictation engines (parakeet, moonshine)
 - True live (stream-based) window previews in the switcher
-- Split into smaller modules
 - More menu bar utilities
 - First-class Xcode project or Swift Package layout
 
